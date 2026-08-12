@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Expression Viewer</title>
+  <style>
+    body {
+      font-family: monospace;
+      max-width: 800px;
+      margin: 40px auto;
+      padding: 0 20px;
+      background-color: #f8f9fa;
+      color: #212529;
+    }
+    .controls {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    input[type="text"] {
+      flex: 1;
+      padding: 10px;
+      font-family: inherit;
+      font-size: 14px;
+      border: 1px solid #ced4da;
+      border-radius: 4px;
+    }
+    button {
+      padding: 10px 16px;
+      font-family: inherit;
+      font-size: 14px;
+      cursor: pointer;
+      background-color: #0d6efd;
+      color: white;
+      border: none;
+      border-radius: 4px;
+    }
+    button:hover {
+      background-color: #0b5ed7;
+    }
+    button:disabled {
+      background-color: #6c757d;
+      cursor: not-allowed;
+    }
+    #status {
+      margin-bottom: 12px;
+      font-size: 13px;
+      color: #6c757d;
+    }
+    textarea {
+      width: 100%;
+      height: 450px;
+      padding: 10px;
+      font-family: inherit;
+      font-size: 13px;
+      border: 1px solid #ced4da;
+      border-radius: 4px;
+      box-sizing: border-box;
+      resize: vertical;
+      white-space: pre;
+    }
+
+    @media (max-width: 600px) {
+      body {
+        margin: 20px auto;
+        padding: 0 12px;
+      }
+      .controls {
+        flex-direction: column;
+      }
+      button {
+        width: 100%;
+      }
+      textarea {
+        height: 350px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <h2>Expression Viewer</h2>
+  
+  <div class="controls">
+    <input type="text" id="userInput" placeholder="Enter line index (e.g. 5000) or range (e.g. 99990-100010)">
+    <button id="printBtn">Print Lines</button>
+    <button id="downloadBtn">Download .txt</button>
+  </div>
+
+  <div id="status">Ready. Enter an index or range below 20508869 (which cant be solved in the counting game).</div>
+
+  <textarea id="output" readonly placeholder="Selected lines will print here..."></textarea>
+
+  <script>
+    const CHUNK_SIZE = 100000;
+    const MAX_LINE = 20508869;
+    
+    const chunkCache = new Map();
+
+    const userInput = document.getElementById('userInput');
+    const printBtn = document.getElementById('printBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const output = document.getElementById('output');
+    const status = document.getElementById('status');
+
+    async function loadChunk(chunkNum) {
+      if (chunkCache.has(chunkNum)) {
+        return chunkCache.get(chunkNum);
+      }
+
+      status.innerText = `Fetching expressions/${chunkNum}.txt...`;
+      const response = await fetch(`expressions/${chunkNum}.txt`);
+      if (!response.ok) {
+        throw new Error(`Could not load file expressions/${chunkNum}.txt`);
+      }
+
+      const text = await response.text();
+      const lines = text.split(/\r?\n/);
+      
+      chunkCache.set(chunkNum, lines);
+      status.innerText = `Cached chunk ${chunkNum}.txt (${chunkCache.size} chunks total in memory).`;
+      return lines;
+    }
+
+    function parseRange(input) {
+      const trimmed = input.trim();
+      if (!trimmed) throw new Error("Input box is empty.");
+
+      let start, end;
+
+      if (trimmed.includes('-')) {
+        const parts = trimmed.split('-').map(s => s.trim());
+        if (parts.length !== 2) throw new Error("Invalid range format. Use 'a-b'.");
+        start = parseInt(parts[0], 10);
+        end = parseInt(parts[1], 10);
+      } else {
+        start = parseInt(trimmed, 10);
+        end = start;
+      }
+
+      if (isNaN(start) || isNaN(end)) {
+        throw new Error("Please enter valid numeric values.");
+      }
+      if (start < 0 || end < 0) {
+        throw new Error("Line numbers cannot be negative.");
+      }
+      if (start >= MAX_LINE || end >= MAX_LINE) {
+        throw new Error(`Line numbers must be strictly less than ${MAX_LINE}.`);
+      }
+      if (start > end) {
+        throw new Error("Start index must be less than or equal to end index.");
+      }
+
+      return [start, end];
+    }
+
+    async function fetchLines(start, end) {
+      const startChunk = Math.floor(start / CHUNK_SIZE);
+      const endChunk = Math.floor(end / CHUNK_SIZE);
+
+      const chunkPromises = [];
+      for (let c = startChunk; c <= endChunk; c++) {
+        chunkPromises.push(loadChunk(c));
+      }
+      await Promise.all(chunkPromises);
+
+      const results = [];
+      for (let i = start; i <= end; i++) {
+        const chunkIndex = Math.floor(i / CHUNK_SIZE);
+        const lineOffset = i % CHUNK_SIZE;
+        const chunkLines = chunkCache.get(chunkIndex);
+        results.push(chunkLines[lineOffset] ?? "");
+      }
+
+      status.innerText = `Loaded lines ${start} to ${end}. (${chunkCache.size} chunk file(s) in memory cache)`;
+      return results;
+    }
+
+    async function handleAction(type) {
+      try {
+        const [start, end] = parseRange(userInput.value);
+        printBtn.disabled = true;
+        downloadBtn.disabled = true;
+
+        const lines = await fetchLines(start, end);
+        const resultText = lines.join('\n');
+
+        if (type === 'print') {
+          output.value = resultText;
+        } else if (type === 'download') {
+          const blob = new Blob([resultText], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `expressions_${start}_to_${end}.txt`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+        }
+      } catch (err) {
+        alert(err.message);
+        status.innerText = `Error: ${err.message}`;
+      } finally {
+        printBtn.disabled = false;
+        downloadBtn.disabled = false;
+      }
+    }
+
+    printBtn.addEventListener('click', () => handleAction('print'));
+    downloadBtn.addEventListener('click', () => handleAction('download'));
+  </script>
+</body>
+</html>
